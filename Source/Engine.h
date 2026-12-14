@@ -206,6 +206,9 @@ public:
     // inserts: the plug-in boxes of a channel's chain in the patch (the mixer shows these)
     struct ChainRef { bool output = false; int key = 0; };      // key = input index or bus id
     std::vector<NodeID> inserts (ChainRef);
+    int ownInserts (ChainRef);
+    juce::Point<float> freeSpot (juce::Point<float> want);         // inserts[0..own) belong to this channel only; the rest are shared
+    bool unshareFaders();              // a fader fed by several inputs becomes a Gain box; each input gets its own
     NodeID stripGainFor (int inputIndex);
     NodeID ensureStripGain (int inputIndex);
     void insertPlugin (ChainRef, int position, const juce::PluginDescription&,
@@ -270,7 +273,7 @@ private:
     juce::Point<float> posOf (NodeID);
     void setPos (NodeID, juce::Point<float>);
     std::atomic<bool> soloActive { false };
-    struct InputWalk  { NodeID src, last, fader; std::vector<NodeID> plugins; };
+    struct InputWalk  { NodeID src, last, fader; std::vector<NodeID> plugins; int own = 0; };   // plugins[own..] are shared
     struct OutputWalk { NodeID out; std::vector<NodeID> plugins; };
     InputWalk walkInput (int index);
     OutputWalk walkOutput (int busId);

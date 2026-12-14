@@ -232,6 +232,7 @@ private:
     OwnedArray<SlotView> slotViews;
 public:
     std::vector<NodeID> insertIds;          // plug-in boxes of this channel's chain in the patch
+    int ownCount = 0;                       // insertIds[ownCount..] are shared with other inputs
     Engine::ChainRef ref() const { return index >= 0 ? Engine::ChainRef { false, index } : Engine::ChainRef { true, busId }; }
     int rows() const { return jmax (strip.visibleSlots, (int) insertIds.size()); }
 private:
@@ -268,18 +269,24 @@ public:
         if (p != nullptr)
         {
             const bool on = ! n->isBypassed();
-            auto dotArea = in.removeFromLeft (12).toFloat();
-            const float d = 7.0f;
-            Rectangle<float> dot (dotArea.getCentreX() - d * 0.5f, dotArea.getCentreY() - d * 0.5f, d, d);
-            if (on) { g.setColour (Theme::accentHi); g.fillEllipse (dot); }
-            else    { g.setColour (Theme::faint); g.drawEllipse (dot.reduced (0.5f), 1.2f); }
-            in.removeFromLeft (5);
+            Theme::drawToggle (g, toggleRect(), on);
+            in.removeFromLeft (26);
             auto fmt = p->getPluginDescription().pluginFormatName == "AudioUnit" ? String ("AU") : String ("VST3");
             g.setFont (Theme::font (9.0f, true)); g.setColour (Theme::faint);
             g.drawText (fmt, in.removeFromRight (26), Justification::centredRight);
             g.setFont (Theme::font (12.5f, true));
             g.setColour (on ? Theme::text : Theme::faint);
-            g.drawText (p->getName(), in, Justification::centredLeft, true);
+            if (index >= owner.ownCount)
+            {   // also in other channels' chains
+                const String tag (" (shared)");
+                auto tagFont = Theme::font (11.0f);
+                const int tagW = GlyphArrangement::getStringWidthInt (tagFont, tag) + 2;
+                const int nameW = jmin (in.getWidth() - tagW, GlyphArrangement::getStringWidthInt (Theme::font (12.5f, true), p->getName()) + 2);
+                g.drawText (p->getName(), in.removeFromLeft (jmax (0, nameW)), Justification::centredLeft, true);
+                g.setFont (tagFont); g.setColour (Theme::accentHi.withAlpha (on ? 0.9f : 0.45f));
+                g.drawText (tag, in, Justification::centredLeft, true);
+            }
+            else g.drawText (p->getName(), in, Justification::centredLeft, true);
         }
         else
         {
@@ -296,9 +303,11 @@ public:
         auto* n = node();
         if (e.mods.isPopupMenu()) { owner.slotMenu (index, this); return; }
         if (n == nullptr) { owner.pluginMenu (index, this); return; }
-        if (e.x < 22) { n->setBypassed (! n->isBypassed()); repaint(); return; }
+        if (e.x < 34) { n->setBypassed (! n->isBypassed()); repaint(); return; }
         owner.openEditor (index);
     }
+
+    Rectangle<float> toggleRect() const { return { 7.0f, getHeight() * 0.5f - 6.0f, 22.0f, 12.0f }; }
 
     StripView& owner;
     const int index;
@@ -465,6 +474,7 @@ void StripView::refresh()
     fader.setValue (strip.gainDb.load(), dontSendNotification);
 
     insertIds = engine.inserts (ref());
+    ownCount = engine.ownInserts (ref());
     if (slotViews.size() != rows())
     {
         slotViews.clear();
@@ -598,12 +608,13 @@ void StripView::slotMenu (int slot, Component* target)
             if (auto* nn = safe->engine.graph.getNodeForId (id)) nn->setBypassed (! nn->isBypassed());
             safe->main.refreshAll();
         });
-        m.addItem ("Replace...", [safe, slot, target] { if (safe) safe->pluginMenu (slot, target); });
+        const bool shared = slot >= ownCount;
+        m.addItem ("Replace...", ! shared, false, [safe, slot, target] { if (safe) safe->pluginMenu (slot, target); });
         m.addSeparator();
-        m.addItem ("Move up", slot > 0, false, [safe, slot] { if (safe) { safe->engine.moveInsert (safe->ref(), slot, slot - 1); safe->main.refreshAll(); } });
-        m.addItem ("Move down", slot < count - 1, false, [safe, slot] { if (safe) { safe->engine.moveInsert (safe->ref(), slot, slot + 1); safe->main.refreshAll(); } });
+        m.addItem ("Move up", ! shared && slot > 0, false, [safe, slot] { if (safe) { safe->engine.moveInsert (safe->ref(), slot, slot - 1); safe->main.refreshAll(); } });
+        m.addItem ("Move down", ! shared && slot < ownCount - 1, false, [safe, slot] { if (safe) { safe->engine.moveInsert (safe->ref(), slot, slot + 1); safe->main.refreshAll(); } });
         m.addSeparator();
-        m.addItem ("Remove plug-in", [safe, id] { if (safe) { safe->engine.removeInsert (safe->ref(), id); safe->main.refreshAll(); } });
+        m.addItem (shared ? "Remove plug-in (from every channel)" : "Remove plug-in", [safe, id] { if (safe) { safe->engine.removeInsert (safe->ref(), id); safe->main.refreshAll(); } });
     }
     else m.addItem ("Add plug-in...", [safe, slot, target] { if (safe) safe->pluginMenu (slot, target); });
     m.addItem ("Delete slot", rows() > jmax (PluginChain::defaultSlots, count), false,
@@ -1038,22 +1049,71 @@ void MainView::demoLevels()
 class PluginManagerWindow : public DocumentWindow
 {
 public:
-    PluginManagerWindow (Engine& e) : DocumentWindow ("Plug-ins", Theme::bg, closeButton)
+    PluginManagerWindow (Engine& e, MainView* mv) : DocumentWindow ("Plug-ins", Theme::bg, closeButton), main (mv)
     {
         setUsingNativeTitleBar (true);
         auto* list = new PluginListComponent (e.formats, e.knownPlugins,
                                               Engine::dataDir().getChildFile ("scan-crash.txt"), e.props.get(), true);
         list->setSize (720, 520);
+        auto& table = list->getTableListBox();
+        table.getHeader().setColour (TableHeaderComponent::textColourId, Theme::text);
+        table.getHeader().setColour (TableHeaderComponent::backgroundColourId, Theme::panel);
+        table.getHeader().setColour (TableHeaderComponent::outlineColourId, Theme::edge);
+        table.getHeader().setColour (TableHeaderComponent::highlightColourId, Theme::panelHi);
+        table.addMouseListener (&clicks, true);
+        clicks.table = &table;
+        clicks.onDouble = [&e, this] (int row)
+        {
+            if (row < 0 || row >= e.knownPlugins.getNumTypes() || main == nullptr) return;
+            main->addPluginFromList (e.knownPlugins.getTypes()[row]);
+        };
         setContentOwned (list, true);
         setResizable (true, false);
         centreWithSize (720, 520);
     }
     void closeButtonPressed() override { setVisible (false); }
+
+    // double-click a row (not the header) -> add that plug-in where the user is working
+    struct Clicks : MouseListener
+    {
+        TableListBox* table = nullptr;
+        std::function<void (int)> onDouble;
+        void mouseDoubleClick (const MouseEvent& e) override
+        {
+            if (table == nullptr || e.mods.isPopupMenu()) return;
+            if (e.eventComponent == &table->getHeader() || table->getHeader().isParentOf (e.eventComponent)) return;
+            const auto p = e.getEventRelativeTo (table).getPosition();
+            const int row = table->getRowContainingPosition (p.x, p.y);
+            if (row >= 0 && onDouble) onDouble (row);
+        }
+    } clicks;
+    SafePointer<MainView> main;
 };
+
+void MainView::addPluginFromList (const PluginDescription& d)
+{
+    if (engine.getMode() == Engine::Mode::Patch) { patchView->addPluginAtCentre (d); return; }
+    StripView* target = nullptr;
+    for (auto* s : strips) if (s->selected) target = s;
+    if (target == nullptr && ! strips.isEmpty()) target = strips[0];
+    if (target == nullptr) return;
+    const int slot = (int) target->insertIds.size();
+    if (slot >= target->strip.visibleSlots) target->strip.visibleSlots = slot + 1;
+    SafePointer<StripView> safe (target);
+    engine.insertPlugin (target->ref(), slot, d, [safe] (NodeID id, String err)
+    {
+        if (safe == nullptr) return;
+        safe->main.refreshAll();
+        if (err.isNotEmpty())
+            AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Couldn't load plug-in", err);
+        else if (auto* p = safe->engine.pluginOf (id))
+            safe->main.windows.open (p, p->getName() + "  -  " + safe->strip.name);
+    });
+}
 
 void MainView::openPluginManager()
 {
-    if (pluginManager == nullptr) pluginManager = std::make_unique<PluginManagerWindow> (engine);
+    if (pluginManager == nullptr) pluginManager = std::make_unique<PluginManagerWindow> (engine, this);
     pluginManager->setVisible (true);
     pluginManager->toFront (true);
 }
@@ -1104,3 +1164,5 @@ void MainView::saveSession()
         if (auto xml = safe->engine.saveSession()) xml->writeTo (fc.getResult().withFileExtension ("patchboxxx"));
     });
 }
+
+void MainView::selectInputForTest (int i) { for (auto* s : strips) if (s->index == i) select (s); }

@@ -92,6 +92,7 @@ void Engine::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
     if (source == &graph)
     {
+        if (unshareFaders()) return;           // patch changed again: handled on the next callback
         syncMixerFromPatch();
         if (onOutputsChanged) onOutputsChanged();
         return;
@@ -1078,7 +1079,7 @@ void Engine::removeInput (int index)
     {
         const juce::ScopedLock sl (busLock);
         auto w = walkInput (index);
-        std::vector<NodeID> doomed (w.plugins.begin(), w.plugins.end());
+        std::vector<NodeID> doomed (w.plugins.begin(), w.plugins.begin() + w.own);   // shared ones stay
         if (w.src.uid != 0) doomed.push_back (w.src);
         for (auto* n : graph.getNodes())
             if (auto* g = dynamic_cast<GainNode*> (n->getProcessor())) if (g->bound == inputs[(size_t) index].get()) doomed.push_back (n->nodeID);
@@ -1144,26 +1145,101 @@ NodeID Engine::stripGainFor (int index)
     return {};
 }
 
-// source -> plug-in -> plug-in ... -> fader, following boxes that only this input feeds
+// source -> plug-in -> plug-in ... -> fader, following boxes that only this input feeds (exclusive,
+// the first w.own of w.plugins). The walk then goes on through plug-ins that other inputs also feed
+// (shared): the mixer lists them in every channel that runs through them.
 Engine::InputWalk Engine::walkInput (int index)
 {
     InputWalk w;
     w.src = sourceNodeFor (index);
+    w.last = w.src;
     if (w.src.uid == 0) return w;
     const auto fader = stripGainFor (index);
     NodeID cur = w.src;
+    bool exclusive = true;
+    std::set<juce::uint32> seen { cur.uid };
     for (int guard = 0; guard < 128; ++guard)
     {
         std::vector<NodeID> next;
         for (auto d : outsOf (cur)) if (! isOutputNode (d)) next.push_back (d);
-        if (next.size() != 1 || insOf (next[0]).size() != 1) break;
-        if (next[0] == fader) { w.fader = fader; break; }
-        if (! isPluginNode (next[0])) break;
-        w.plugins.push_back (next[0]);
-        cur = next[0];
+        if (next.size() != 1 || ! seen.insert (next[0].uid).second) break;
+        const auto n = next[0];
+        const bool sharedHere = insOf (n).size() != 1;
+        if (n == fader && w.fader.uid == 0)
+        {
+            if (! exclusive || sharedHere) break;       // fed by others: not this channel's fader
+            w.fader = n;
+            cur = n;
+            continue;                                   // look for shared plug-ins after it
+        }
+        if (! isPluginNode (n)) break;
+        if (sharedHere) exclusive = false;
+        if (exclusive && w.fader.uid != 0) break;       // post-fader exclusive plug-in: not an insert
+        w.plugins.push_back (n);
+        if (exclusive) { w.own = (int) w.plugins.size(); w.last = n; }
+        cur = n;
     }
-    w.last = cur;
     return w;
+}
+
+// nearest canvas position to `want` where a box doesn't overlap another (boxes ~220x110 incl. margin)
+juce::Point<float> Engine::freeSpot (juce::Point<float> want)
+{
+    auto clear = [this] (juce::Point<float> p)
+    {
+        const juce::Rectangle<float> r (p.x, p.y, 230.0f, 115.0f);
+        for (auto* n : graph.getNodes())
+        {
+            const auto q = posOf (n->nodeID);
+            if (n->properties.contains ("x") && r.intersects (juce::Rectangle<float> (q.x, q.y, 230.0f, 115.0f))) return false;
+        }
+        return true;
+    };
+    if (clear (want)) return want;
+    juce::Point<float> best = want;
+    float bestD = 1e30f;
+    for (int dy = -8; dy <= 12; ++dy)
+        for (int dx = -2; dx <= 10; ++dx)
+        {
+            const juce::Point<float> p (want.x + (float) dx * 40.0f, juce::jmax (10.0f, want.y + (float) dy * 40.0f));
+            if (! clear (p)) continue;
+            const float d = p.getDistanceSquaredFrom (want);
+            if (d < bestD) { bestD = d; best = p; }
+        }
+    return best;
+}
+
+int Engine::ownInserts (ChainRef ref)
+{
+    return ref.output ? (int) walkOutput (ref.key).plugins.size() : walkInput (ref.key).own;
+}
+
+// a fader box that another input also feeds (directly or through a shared plug-in) is no longer
+// that channel's fader: it becomes a plain Gain box at 0 dB and the channel gets its own fader
+// right after its own chain, keeping the mixer value. Returns true if the patch changed.
+bool Engine::unshareFaders()
+{
+    bool changed = false;
+    for (int i = 0; i < numInputs(); ++i)
+    {
+        const auto g = stripGainFor (i);
+        if (g.uid == 0) continue;
+        const auto w = walkInput (i);
+        if (w.fader == g) continue;
+        bool shared = insOf (g).size() > 1;
+        if (! shared && w.plugins.size() > (size_t) w.own)
+            for (auto in : insOf (g)) if (in == w.plugins.back()) shared = true;
+        if (! shared) continue;
+        if (auto* n = graph.getNodeForId (g))
+            if (auto* gn = dynamic_cast<GainNode*> (n->getProcessor()))
+            {
+                gn->gainDb = 0.0f; gn->pan = 0.0f;
+                gn->bound = nullptr;
+            }
+        ensureStripGain (i);
+        changed = true;
+    }
+    return changed;
 }
 
 // plug-ins right before an output box (each feeding only the next one)
@@ -1173,7 +1249,7 @@ Engine::OutputWalk Engine::walkOutput (int busId)
     w.out = outputNodeFor (busId);
     if (w.out.uid == 0) return w;
     std::set<NodeID> inputInserts;
-    for (int i = 0; i < numInputs(); ++i) for (auto p : walkInput (i).plugins) inputInserts.insert (p);
+    for (int i = 0; i < numInputs(); ++i) for (auto p : walkInput (i).plugins) inputInserts.insert (p);   // shared ones too
     NodeID cur = w.out;
     for (int guard = 0; guard < 128; ++guard)
     {
@@ -1203,7 +1279,7 @@ NodeID Engine::ensureStripGain (int index)
         w.last = w.src;
     }
     const auto p = posOf (w.last);
-    const auto g = addGainNode ({ p.x + 290.0f, p.y }, 0, 0, index);
+    const auto g = addGainNode (freeSpot ({ p.x + 290.0f, p.y }), 0, 0, index);
     const auto outs = outsOf (w.last);
     for (auto d : outs) { disconnectNodes (w.last, d); connectNodes (g, d); }
     connectNodes (w.last, g);
@@ -1250,10 +1326,10 @@ void Engine::insertPlugin (ChainRef ref, int position, const juce::PluginDescrip
         {
             ensureStripGain (ref.key);
             auto w = walkInput (ref.key);
-            const int p = juce::jlimit (0, (int) w.plugins.size(), position);
+            const int p = juce::jlimit (0, w.own, position);
             const NodeID prev = p == 0 ? w.src : w.plugins[(size_t) p - 1];
-            const NodeID next = p < (int) w.plugins.size() ? w.plugins[(size_t) p] : w.fader;
-            std::vector<NodeID> downstream (w.plugins.begin() + p, w.plugins.end());
+            const NodeID next = p < w.own ? w.plugins[(size_t) p] : w.fader;
+            std::vector<NodeID> downstream (w.plugins.begin() + p, w.plugins.begin() + w.own);
             downstream.push_back (w.fader);
             setPos (id, posOf (next));
             shiftRight (downstream, 290.0f);
@@ -1289,6 +1365,7 @@ void Engine::removeInsert (ChainRef, NodeID id)
 void Engine::moveInsert (ChainRef ref, int from, int to)
 {
     auto list = inserts (ref);
+    list.resize ((size_t) juce::jmin ((int) list.size(), ownInserts (ref)));
     if (from < 0 || to < 0 || from >= (int) list.size() || to >= (int) list.size() || from == to) return;
     std::set<NodeID> heads;
     NodeID tail;

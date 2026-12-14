@@ -23,6 +23,20 @@ namespace Theme
     const juce::Colour green    { 0xff7fcf8e };
     const juce::Colour track    { 0xff0b0a09 };
 
+    // small on/off switch (plug-in enable): orange track + knob right when on
+    inline void drawToggle (juce::Graphics& g, juce::Rectangle<float> r, bool on)
+    {
+        const float rad = r.getHeight() * 0.5f;
+        g.setColour (on ? juce::Colour (0xffff5a0a) : juce::Colour (0xff0b0a09));
+        g.fillRoundedRectangle (r, rad);
+        g.setColour (on ? juce::Colour (0xffff8a4c) : juce::Colour (0xff4a4540));
+        g.drawRoundedRectangle (r.reduced (0.5f), rad - 0.5f, 1.0f);
+        const float k = r.getHeight() - 4.0f;
+        const float x = on ? r.getRight() - 2.0f - k : r.getX() + 2.0f;
+        g.setColour (on ? juce::Colour (0xfff7efe3) : juce::Colour (0xff8a837a));
+        g.fillEllipse (x, r.getY() + 2.0f, k, k);
+    }
+
     inline juce::Font font (float h, bool bold = false)
     {
         // cached: creating a Font from scratch looks the typeface up again, which is

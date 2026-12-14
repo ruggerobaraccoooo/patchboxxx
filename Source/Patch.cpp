@@ -18,7 +18,9 @@ public:
         if (type == "output") hasIn = true;
         setRepaintsOnMouseActivity (true);
 
-        if (auto* g = dynamic_cast<GainNode*> (proc))
+        auto* g = dynamic_cast<GainNode*> (proc);
+        auto* outNode = dynamic_cast<OutputNode*> (proc);
+        if (g != nullptr || outNode != nullptr)
         {
             for (auto* s : { &gain, &pan })
             {
@@ -33,15 +35,17 @@ public:
             gain.setDoubleClickReturnValue (true, 0.0);
             // a bound Gain box is the channel's fader: same values as the mixer strip. The binding can
             // happen after this box exists (sessions load plug-ins asynchronously), so look it up each time.
-            auto gainOf = [g]() -> std::atomic<float>& { return g->bound != nullptr ? g->bound->gainDb : g->gainDb; };
-            auto panOf  = [g]() -> std::atomic<float>& { return g->bound != nullptr ? g->bound->pan : g->pan; };
+            // an output box carries that output's fader (applied after the graph, like the mixer strip)
+            Strip* outStrip = outNode != nullptr ? &outNode->bus.strip : nullptr;
+            auto gainOf = [g, outStrip]() -> std::atomic<float>& { return outStrip != nullptr ? outStrip->gainDb : g->bound != nullptr ? g->bound->gainDb : g->gainDb; };
+            auto panOf  = [g, outStrip]() -> std::atomic<float>& { return outStrip != nullptr ? outStrip->pan : g->bound != nullptr ? g->bound->pan : g->pan; };
             gain.setValue (gainOf().load(), dontSendNotification);
             gain.onValueChange = [this, gainOf] { gainOf() = (float) gain.getValue(); repaint(); };
             pan.setRange (-1.0, 1.0, 0.01); pan.setDoubleClickReturnValue (true, 0.0);
             pan.setValue (panOf().load(), dontSendNotification);
             pan.onValueChange = [this, panOf] { panOf() = (float) pan.getValue(); repaint(); };
         }
-        const int h = type == "gain" ? 112 : (type == "plugin" ? 76 : 88);
+        const int h = type == "gain" ? 112 : type == "output" ? 136 : (type == "plugin" ? 76 : 88);
         setSize (210 + pinR * 2, h);
     }
 
@@ -100,10 +104,13 @@ public:
     {
         auto* n = node();
         if (n == nullptr) return;
-        if (auto* g = dynamic_cast<GainNode*> (n->getProcessor()))
+        Strip* fs = nullptr; GainNode* gn = nullptr;
+        if (auto* o = dynamic_cast<OutputNode*> (n->getProcessor())) fs = &o->bus.strip;
+        else if ((gn = dynamic_cast<GainNode*> (n->getProcessor())) != nullptr) fs = gn->bound;
+        if (fs != nullptr || gn != nullptr)
         {   // follow the mixer fader (or other edits)
-            const float db = g->bound != nullptr ? g->bound->gainDb.load() : g->gainDb.load();
-            const float pn = g->bound != nullptr ? g->bound->pan.load() : g->pan.load();
+            const float db = fs != nullptr ? fs->gainDb.load() : gn->gainDb.load();
+            const float pn = fs != nullptr ? fs->pan.load() : gn->pan.load();
             if (! gain.isMouseButtonDown()) gain.setValue (db, dontSendNotification);
             if (! pan.isMouseButtonDown())  pan.setValue (pn, dontSendNotification);
         }
@@ -117,7 +124,9 @@ public:
         auto q = [] (float db) { return db <= -60.0f ? -1 : roundToInt (db * 2.0f); };
         const int sig = q (ml) * 131 + q (mr);
         if (sig != lastSig) { lastSig = sig; repaint (box().withTop (box().getBottom() - 12).toNearestInt()); }
-        const auto sub = subtitle();
+        auto sub = subtitle();
+        if (auto* o = dynamic_cast<OutputNode*> (n->getProcessor()))
+            sub << "|" << o->bus.strip.gainDb.load() << "|" << o->bus.strip.pan.load() << "|" << (int) o->bus.strip.mute.load();
         if (sub != lastSubtitle) { lastSubtitle = sub; repaint(); }
     }
     int lastSig = 0;
@@ -145,12 +154,8 @@ public:
         g.fillRoundedRectangle (head.getX() + 10, head.getCentreY() - 4, 8, 8, 2.0f);
         g.setColour (bypassed ? Theme::faint : Theme::text);
         g.setFont (Theme::font (13.0f, true));
-        g.drawText (title(), head.withTrimmedLeft (26).withTrimmedRight (10), Justification::centredLeft, true);
-        if (type == "plugin")
-        {
-            g.setColour (Theme::faint); g.setFont (Theme::font (9.5f, true));
-            g.drawText (bypassed ? "BYPASS" : "", head.withTrimmedRight (10), Justification::centredRight);
-        }
+        g.drawText (title(), head.withTrimmedLeft (26).withTrimmedRight (type == "plugin" ? 40 : 10), Justification::centredLeft, true);
+        if (type == "plugin") Theme::drawToggle (g, toggleRect(), ! bypassed);
 
         // body
         auto body = b.withTrimmedTop (34).reduced (12, 0);
@@ -167,6 +172,17 @@ public:
         }
         g.setColour (Theme::dim); g.setFont (Theme::font (12.0f, true));
         g.drawText (subtitle(), line.withTrimmedLeft (clickable ? 6 : 0).withTrimmedRight (clickable ? 14 : 0), Justification::centredLeft, true);
+        if (type == "output")
+            if (auto* o = dynamic_cast<OutputNode*> (n->getProcessor()))
+            {   // the output's fader value, as in the mixer
+                const auto& st = o->bus.strip;
+                const float db = st.gainDb.load(), pn = st.pan.load();
+                const String txt = st.mute.load() ? String ("Muted")
+                    : (db <= -59.9f ? String ("-inf") : (db > 0.005f ? "+" : "") + String (db, 1)) + " dB    "
+                      + (std::abs (pn) < 0.005f ? String ("C") : (pn < 0 ? "L" : "R") + String (roundToInt (std::abs (pn) * 100)));
+                g.setColour (Theme::dim);
+                g.drawText (txt, body.removeFromTop (22).withTrimmedTop (2), Justification::centredLeft, true);
+            }
 
         if (type != "plugin")   // level bar
         {
@@ -196,9 +212,9 @@ public:
 
     void resized() override
     {
-        if (type == "gain")
+        if (type == "gain" || type == "output")
         {
-            auto b = box().toNearestInt().withTrimmedTop (60).reduced (12, 0);
+            auto b = box().toNearestInt().withTrimmedTop (type == "output" ? 80 : 60).reduced (12, 0);
             gain.setBounds (b.removeFromTop (20));
             pan.setBounds (b.removeFromTop (20).withTrimmedLeft (b.getWidth() / 4).withTrimmedRight (b.getWidth() / 4));
         }
@@ -217,13 +233,18 @@ public:
         toFront (false);
         view.select (this);
         if (e.mods.isPopupMenu()) { menu(); return; }
+        if (type == "plugin" && toggleRect().expanded (4).contains (e.position))
+        {
+            if (auto* n = node()) n->setBypassed (! n->isBypassed());
+            toggling = true; repaint(); return;
+        }
         if (hasOut && e.position.getDistanceFrom (outPin()) <= pinR + 4) { view.beginLink (this, true); linking = true; return; }
         if (hasIn && e.position.getDistanceFrom (inPin()) <= pinR + 4)   { view.beginLink (this, false); linking = true; return; }
         dragger.startDraggingComponent (this, e);
     }
     void mouseDrag (const MouseEvent& e) override
     {
-        if (e.mods.isPopupMenu()) return;
+        if (e.mods.isPopupMenu() || toggling) return;
         if (linking) { view.dragLink (e.getEventRelativeTo (&view).position); return; }
         if (e.getDistanceFromDragStart() > 2) dragged = true;
         dragger.dragComponent (this, e, nullptr);
@@ -232,6 +253,7 @@ public:
     void mouseUp (const MouseEvent& e) override
     {
         if (linking) { linking = false; view.endLink (e.getEventRelativeTo (&view).position); return; }
+        if (toggling) { toggling = false; return; }
         if (e.mods.isPopupMenu()) return;
         if (dragged)
         {
@@ -255,6 +277,7 @@ public:
     }
     void mouseDoubleClick (const MouseEvent& e) override
     {
+        if (type == "plugin" && toggleRect().expanded (4).contains (e.position)) return;
         if (e.position.y < box().getY() + 28.0f && (type == "source" || type == "output")) { rename(); return; }
         openEditor();
     }
@@ -352,7 +375,8 @@ public:
     const NodeID id;
     String type;
     bool hasIn = false, hasOut = false, inConnected = false, outConnected = false;
-    bool selected = false, dragged = false, linking = false;
+    bool selected = false, dragged = false, linking = false, toggling = false;
+    Rectangle<float> toggleRect() const { auto h = box().withHeight (28.0f); return { h.getRight() - 32.0f, h.getCentreY() - 6.0f, 22.0f, 12.0f }; }
     float ml = -100, mr = -100;
     Slider gain, pan;
     ComponentDragger dragger;
@@ -620,6 +644,43 @@ void PatchView::addMenu (Point<float> pos)
             safe->rebuild();
             if (auto* c = safe->compFor (id)) c->openEditor();
         });
+    });
+}
+
+void PatchView::addPluginAtCentre (const PluginDescription& d)
+{
+    // first free spot in the visible area (scan from the centre outwards), else right of everything
+    Rectangle<int> sz (0, 0, 190, 90);
+    for (auto* c : comps) { sz.setSize (jmax (sz.getWidth(), c->getWidth()), jmax (sz.getHeight(), c->getHeight())); break; }
+    auto isFree = [this] (Rectangle<int> r)
+    {
+        for (auto* c : comps) if (c->getBounds().expanded (16).intersects (r)) return false;
+        return r.getY() > 50 && getLocalBounds().reduced (10).contains (r);
+    };
+    Point<int> best { -1, -1 };
+    const Point<int> centre (getWidth() / 2 - sz.getWidth() / 2, getHeight() / 2 - sz.getHeight() / 2);
+    double bestD = 1e18;
+    for (int y = 60; y + sz.getHeight() < getHeight(); y += 20)
+        for (int x = 10; x + sz.getWidth() < getWidth(); x += 20)
+            if (isFree (sz.withPosition (x, y)))
+            {
+                const double d = Point<int> (x, y).getDistanceSquaredFrom (centre);
+                if (d < bestD) { bestD = d; best = { x, y }; }
+            }
+    if (best.x < 0)
+    {
+        int right = 0, top = 1 << 30;
+        for (auto* c : comps) { right = jmax (right, c->getRight()); top = jmin (top, c->getY()); }
+        best = { right + 40, comps.isEmpty() ? 120 : top };
+    }
+    const Point<float> pos ((float) best.x - offset.x, (float) best.y - offset.y);
+    SafePointer<PatchView> safe (this);
+    engine.addPluginNode (d, pos, {}, false, [safe] (NodeID id, String err)
+    {
+        if (! safe) return;
+        if (err.isNotEmpty()) { AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Couldn't load plug-in", err); return; }
+        safe->rebuild();
+        if (auto* c = safe->compFor (id)) { safe->select (c); c->openEditor(); }
     });
 }
 

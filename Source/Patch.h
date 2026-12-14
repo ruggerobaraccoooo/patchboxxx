@@ -25,6 +25,7 @@ public:
     void select (NodeComp*);
     void tick();
     void layoutNodes();
+    void addPluginAtCentre (const juce::PluginDescription&);  // unwired plug-in node in view
 
     void beginLink (NodeComp*, bool fromOutput);
     void dragLink (juce::Point<float>);

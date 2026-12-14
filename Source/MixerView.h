@@ -134,8 +134,10 @@ public:
     void refreshAll();
     void select (StripView*);
     void openPluginManager();
+    void addPluginFromList (const juce::PluginDescription&);   // plug-in list double-click
     void openAudioSettings();
     void demoLevels();                    // snapshot only
+    void selectInputForTest (int i);
     void setViewMode (Engine::Mode, bool seedPatch = true);
     bool keyPressed (const juce::KeyPress&) override;
 

@@ -89,6 +89,86 @@ public:
             return;
         }
         if (cmd.contains ("--selftest")) { selfTest(); return; }   // quits when done
+        if (cmd.contains ("--dbltest"))   // plug-in list double-click: mixer slot, then patch node
+        {
+            auto dir = juce::File (cmd.fromFirstOccurrenceOf ("--dbltest", false, false).trim().unquoted());
+            juce::OwnedArray<juce::PluginDescription> found;
+            for (auto* f : engine->formats.getFormats())
+                if (f->getName() == "VST3")
+                    for (auto& path : f->searchPathsForPlugins (f->getDefaultLocationsToSearch(), false))
+                        if (path.contains ("Parametric")) f->findAllTypesForFile (found, path);
+            if (found.isEmpty()) { std::cout << "no test plug-in" << std::endl; juce::MessageManager::callAsync ([] { quit(); }); return; }
+            const auto desc = *found[0];
+            auto* v = new MainView (*engine);
+            v->setSize (1600, 900);
+            v->setViewMode (Engine::Mode::Mixer, false);
+            v->refreshAll();
+            auto snap = [v, dir] (const char* name)
+            {
+                v->refreshAll(); v->demoLevels();
+                auto img = v->createComponentSnapshot (v->getLocalBounds(), true, 2.0f);
+                juce::FileOutputStream os (dir.getChildFile (name)); os.setPosition (0); os.truncate();
+                juce::PNGImageFormat().writeImageToStream (img, os);
+            };
+            v->refreshAll();
+            v->selectInputForTest (1);
+            const int nodes0 = engine->graph.getNumNodes();
+            v->addPluginFromList (desc);
+            juce::Timer::callAfterDelay (2500, [this, v, desc, snap, nodes0]
+            {
+                auto& E = *engine;
+                v->windows.closeAll();
+                std::cout << "mixer double-click: input 2 inserts " << E.inserts ({ false, 1 }).size()
+                          << ", input 1 inserts " << E.inserts ({ false, 0 }).size() << "  (expect 1, 0)" << std::endl;
+                if (! E.inserts ({ false, 1 }).empty())
+                    E.graph.getNodeForId (E.inserts ({ false, 1 })[0])->setBypassed (true);
+                snap ("dbl-mixer.png");
+                v->setViewMode (Engine::Mode::Patch, false);
+                const int nodes1 = E.graph.getNumNodes();
+                v->addPluginFromList (desc);
+                juce::Timer::callAfterDelay (2500, [this, v, snap, nodes0, nodes1]
+                {
+                    auto& E = *engine;
+                    v->windows.closeAll();
+                    juce::AudioProcessorGraph::Node* last = nullptr;
+                    for (auto* n : E.graph.getNodes()) if (last == nullptr || n->nodeID.uid > last->nodeID.uid) last = n;
+                    int conns = 0;
+                    for (auto& c : E.graph.getConnections()) if (c.source.nodeID == last->nodeID || c.destination.nodeID == last->nodeID) ++conns;
+                    std::cout << "patch double-click: nodes " << nodes0 << " -> " << nodes1 << " -> " << E.graph.getNumNodes()
+                              << ", new node is plug-in " << (dynamic_cast<juce::AudioPluginInstance*> (last->getProcessor()) != nullptr ? "yes" : "no")
+                              << ", connections " << conns << "  (expect +1, +1, yes, 0)" << std::endl;
+                    // shared plug-in: Input 1 fader and Input 3 fader both feed it
+                    auto link = [&E] (NodeID a, NodeID b) { for (int ch = 0; ch < 2; ++ch) E.graph.addConnection ({ { a, ch }, { b, ch } }); };
+                    const auto f1 = E.stripGainFor (0), f3 = E.stripGainFor (2);
+                    link (f1, last->nodeID); link (f3, last->nodeID);
+                    for (auto* n : E.graph.getNodes()) if (dynamic_cast<OutputNode*> (n->getProcessor()) != nullptr) link (last->nodeID, n->nodeID);
+                    auto has = [&E] (int i, NodeID id) { for (auto x : E.inserts ({ false, i })) if (x == id) return true; return false; };
+                    std::cout << "shared plug-in: in input 1 " << has (0, last->nodeID) << ", input 3 " << has (2, last->nodeID)
+                              << ", input 4 " << has (3, last->nodeID) << ", own counts " << E.ownInserts ({ false, 0 }) << "/" << E.ownInserts ({ false, 2 })
+                              << "  (expect 1, 1, 0, 0/0)" << std::endl;
+                    // shared fader: Input 4's source also into Input 2 fader
+                    const auto f2 = E.stripGainFor (1);
+                    E.input (1).gainDb = -6.0f;
+                    NodeID src4;
+                    for (auto* n : E.graph.getNodes()) if (auto* sn = dynamic_cast<SourceNode*> (n->getProcessor())) if (sn->index == 3) src4 = n->nodeID;
+                    link (src4, f2);
+                    const bool changed = E.unshareFaders();
+                    E.unshareFaders();
+                    auto* old = dynamic_cast<GainNode*> (E.graph.getNodeForId (f2)->getProcessor());
+                    std::cout << "shared fader: changed " << changed << ", input 2 has a new fader " << (E.stripGainFor (1).uid != 0 && E.stripGainFor (1) != f2)
+                              << ", old box unbound " << (old->bound == nullptr) << " at " << old->gainDb.load() << " dB, input 2 still " << E.input (1).gainDb.load()
+                              << " dB, input 4 fader unchanged " << (E.stripGainFor (3).uid != 0)
+                              << "  (expect 1, 1, 1 at 0, -6, 1)" << std::endl;
+                    v->refreshAll(); v->setViewMode (Engine::Mode::Mixer, false); snap ("share-mixer.png");
+                    v->setViewMode (Engine::Mode::Patch, false);
+                    E.output (0).strip.gainDb = -4.5f; E.output (0).strip.pan = 0.2f;
+                    snap ("dbl-patch.png");
+                    delete v;
+                    juce::MessageManager::callAsync ([] { quit(); });
+                });
+            });
+            return;
+        }
         if (cmd.contains ("--icon"))
         {
             auto out = juce::File (cmd.fromFirstOccurrenceOf ("--icon", false, false).trim().unquoted());
