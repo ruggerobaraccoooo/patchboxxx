@@ -1,0 +1,12 @@
+Patchboxxx - live mixer and patchbay for macOS (Apple silicon, macOS 14.2 or later)
+
+Install: double-click "Install.command". If macOS refuses to open it, right-click it,
+choose Open, then Open again.
+
+Patchboxxx is not notarised by Apple. Install.command copies the app to /Applications
+and removes the download flag so it opens normally.
+
+On first launch allow Microphone access (for audio-device inputs) and System Audio
+Recording (for capturing individual apps).
+
+Source and issues: https://github.com/ruggerobaraccoooo/patchboxxx
