@@ -1,9 +1,7 @@
 name: build
+# Manual only (Actions tab -> build -> Run workflow): GitHub's hosted macOS runners
+# are often too busy to start a job, which left red marks on every push.
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 jobs:

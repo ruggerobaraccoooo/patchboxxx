@@ -41,6 +41,7 @@ The app lands in `build/Patchboxxx_artefacts/Release/Patchboxxx.app`. It is sign
 - `scripts/package.sh` builds and packs `dist/Patchboxxx-<version>-macOS.zip`.
 - `scripts/install-local.sh` builds and installs into `/Applications`.
 - `Patchboxxx --selftest` runs the engine checks and quits.
+- CI (`.github/workflows/build.yml`) runs only on demand: Actions tab → build → Run workflow.
 
 ## Licence
 
