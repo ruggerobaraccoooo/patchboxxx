@@ -4,6 +4,7 @@
 #import <CoreAudio/CoreAudio.h>
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <CoreAudio/CATapDescription.h>
+#import <AudioToolbox/AudioToolbox.h>
 #include <unistd.h>
 #define DONT_SET_USING_JUCE_NAMESPACE 1
 #include <JuceHeader.h>
@@ -285,4 +286,69 @@ void applyDockIcon()
     if (NSString* path = [[NSBundle mainBundle] pathForResource: @"Icon" ofType: @"icns"])
         if (NSImage* img = [[NSImage alloc] initWithContentsOfFile: path])
             [NSApp setApplicationIconImage: img];
+}
+
+//==============================================================================
+// Hardware output volume: the same control as the macOS volume slider (works for Bluetooth too)
+static AudioObjectID outputDeviceNamed (const juce::String& name)
+{
+    if (name.isEmpty()) return kAudioObjectUnknown;
+    AudioObjectPropertyAddress a { kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize (kAudioObjectSystemObject, &a, 0, nullptr, &size) != noErr) return kAudioObjectUnknown;
+    std::vector<AudioObjectID> ids (size / sizeof (AudioObjectID));
+    if (AudioObjectGetPropertyData (kAudioObjectSystemObject, &a, 0, nullptr, &size, ids.data()) != noErr) return kAudioObjectUnknown;
+    for (auto id : ids)
+    {
+        AudioObjectPropertyAddress na { kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+        CFStringRef cf = nullptr; UInt32 sz = sizeof (cf);
+        if (AudioObjectGetPropertyData (id, &na, 0, nullptr, &sz, &cf) != noErr || cf == nullptr) continue;
+        const auto n = juce::String::fromCFString (cf);
+        CFRelease (cf);
+        if (n != name) continue;
+        AudioObjectPropertyAddress sa { kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
+        UInt32 ss = 0;
+        if (AudioObjectGetPropertyDataSize (id, &sa, 0, nullptr, &ss) == noErr && ss > 0) return id;
+    }
+    return kAudioObjectUnknown;
+}
+
+static const AudioObjectPropertyAddress volAddr  { kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
+static const AudioObjectPropertyAddress muteAddr { kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
+
+DeviceVolume getDeviceVolume (const juce::String& deviceName)
+{
+    DeviceVolume v;
+    const auto id = outputDeviceNamed (deviceName);
+    if (id == kAudioObjectUnknown) return v;
+    Boolean settable = false;
+    if (AudioHardwareServiceHasProperty (id, &volAddr)
+        && AudioHardwareServiceIsPropertySettable (id, &volAddr, &settable) == noErr && settable)
+    {
+        Float32 f = 0; UInt32 sz = sizeof (f);
+        if (AudioHardwareServiceGetPropertyData (id, &volAddr, 0, nullptr, &sz, &f) == noErr) { v.available = true; v.level = f; }
+    }
+    Boolean ms = false;
+    if (AudioObjectHasProperty (id, &muteAddr) && AudioObjectIsPropertySettable (id, &muteAddr, &ms) == noErr && ms)
+    {
+        UInt32 m = 0, sz = sizeof (m);
+        if (AudioObjectGetPropertyData (id, &muteAddr, 0, nullptr, &sz, &m) == noErr) { v.canMute = true; v.muted = m != 0; }
+    }
+    return v;
+}
+
+bool setDeviceVolume (const juce::String& deviceName, float level)
+{
+    const auto id = outputDeviceNamed (deviceName);
+    if (id == kAudioObjectUnknown) return false;
+    Float32 f = juce::jlimit (0.0f, 1.0f, level);
+    return AudioHardwareServiceSetPropertyData (id, &volAddr, 0, nullptr, sizeof (f), &f) == noErr;
+}
+
+bool setDeviceMuted (const juce::String& deviceName, bool muted)
+{
+    const auto id = outputDeviceNamed (deviceName);
+    if (id == kAudioObjectUnknown) return false;
+    UInt32 m = muted ? 1 : 0;
+    return AudioObjectSetPropertyData (id, &muteAddr, 0, nullptr, sizeof (m), &m) == noErr;
 }

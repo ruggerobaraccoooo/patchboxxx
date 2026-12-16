@@ -100,6 +100,7 @@ public:
     Colour background = Theme::panel;
     int lastSig = 0;
     float peakHold() const { return jmax (hl, hr); }
+    void reset() { dl = dr = hl = hr = -100.0f; tl = tr = 0; lastT = 0; lastSig = 0; repaint(); }
     void paint (Graphics& g) override
     {
         g.fillAll (background);           // opaque: the strip behind doesn't have to redraw
@@ -153,6 +154,94 @@ public:
 //==============================================================================
 class SlotView;
 
+DeviceVolumeControl::DeviceVolumeControl (std::function<String()> deviceName) : device (std::move (deviceName))
+{
+    slider.setRange (0.0, 1.0, 0.001);
+    slider.setColour (Slider::trackColourId, Theme::accent);
+    slider.setColour (Slider::backgroundColourId, Theme::well);
+    slider.setColour (Slider::thumbColourId, Colour (0xffd8dadd));
+    slider.onValueChange = [this]
+    {
+        if (setDeviceVolume (lastDevice, (float) slider.getValue())) state.level = (float) slider.getValue();
+        repaint();
+    };
+    addChildComponent (slider);
+    refreshNow();
+    startTimer (400);
+}
+
+void DeviceVolumeControl::refreshNow()
+{
+    const auto dev = device ? device() : String();
+    const auto v = getDeviceVolume (dev);
+    const bool changed = dev != lastDevice || v.available != state.available || v.muted != state.muted || v.canMute != state.canMute
+                         || std::abs (v.level - state.level) > 0.002f;
+    lastDevice = dev; state = v;
+    if (! changed) return;
+    slider.setVisible (v.available);
+    if (! slider.isMouseButtonDown()) slider.setValue (v.level, dontSendNotification);
+    setTooltip (dev.isEmpty() ? String ("No device")
+                : v.available ? "Output volume of " + dev + " (same as the macOS volume)" + (v.canMute ? String (". Click the speaker to mute.") : String())
+                              : dev + " has no volume control");
+    repaint();
+}
+
+void DeviceVolumeControl::resized()
+{
+    auto r = getLocalBounds();
+    r.removeFromLeft (22);
+    r.removeFromRight (36);
+    slider.setBounds (r);
+}
+
+void DeviceVolumeControl::paint (Graphics& g)
+{
+    auto ic = iconArea();
+    const float cx = ic.getX() + 2.0f, cy = ic.getCentreY();
+    Path spk;   // speaker
+    spk.startNewSubPath (cx, cy - 2.5f);
+    spk.lineTo (cx + 3.5f, cy - 2.5f); spk.lineTo (cx + 7.5f, cy - 6.0f); spk.lineTo (cx + 7.5f, cy + 6.0f);
+    spk.lineTo (cx + 3.5f, cy + 2.5f); spk.lineTo (cx, cy + 2.5f); spk.closeSubPath();
+    const bool off = ! state.available || state.muted || state.level <= 0.001f;
+    g.setColour (state.available ? (state.muted ? Theme::red : Theme::text) : Theme::faint);
+    g.fillPath (spk);
+    if (state.available && ! off)
+    {
+        Path w;
+        w.addCentredArc (cx + 8.0f, cy, 4.0f, 4.0f, 0.0f, 0.6f, 2.55f, true);
+        if (state.level > 0.5f) { w.startNewSubPath (cx + 8.0f, cy); w.addCentredArc (cx + 8.0f, cy, 7.5f, 7.5f, 0.0f, 0.65f, 2.5f, true); }
+        g.strokePath (w, PathStrokeType (1.3f, PathStrokeType::curved, PathStrokeType::rounded));
+    }
+    else if (state.available)
+    {
+        g.drawLine (cx + 10.0f, cy - 3.0f, cx + 15.0f, cy + 3.0f, 1.3f);
+        g.drawLine (cx + 15.0f, cy - 3.0f, cx + 10.0f, cy + 3.0f, 1.3f);
+    }
+    g.setFont (Theme::font (11.0f, true));
+    auto r = getLocalBounds().toFloat();
+    if (state.available)
+    {
+        g.setColour (state.muted ? Theme::faint : Theme::dim);
+        g.drawText (state.muted ? String ("Muted") : String (roundToInt (state.level * 100.0f)) + "%",
+                    r.removeFromRight (36.0f), Justification::centredRight);
+    }
+    else
+    {
+        g.setColour (Theme::faint);
+        g.drawText ("Fixed level", r.withTrimmedLeft (24.0f), Justification::centredLeft, true);
+    }
+}
+
+void DeviceVolumeControl::mouseUp (const MouseEvent& e)
+{
+    if (state.canMute && iconArea().expanded (2.0f).contains (e.position) && setDeviceMuted (lastDevice, ! state.muted))
+    {
+        state.muted = ! state.muted;
+        repaint();
+    }
+}
+
+//==============================================================================
 class StripView : public Component
 {
 public:
@@ -251,6 +340,7 @@ private:
     Badge badge;
     Readout gainBox { Theme::text }, peakBox { Theme::amber };
     Slider fader { Slider::LinearVertical, Slider::NoTextBox };
+    std::unique_ptr<DeviceVolumeControl> devVol;     // outputs: hardware volume of the device
     Meter meter;
     friend class MainView;
 };
@@ -341,6 +431,16 @@ StripView::StripView (MainView& mv, Strip& s, int idx, int bus)
     route.clickable = index >= 0;
     route.onClick = [this] { main.select (this); routeMenu(); };
     addAndMakeVisible (route);
+    if (index < 0)
+    {
+        auto* eng = &engine; const int bid = busId;
+        devVol = std::make_unique<DeviceVolumeControl> ([eng, bid]
+        {
+            auto* b = eng->busById (bid);
+            return b != nullptr ? eng->busDevice (*b) : String();
+        });
+        addAndMakeVisible (*devVol);
+    }
     if (index >= 0 && engine.numInputs() > 1)
     {
         deleteBtn.setTooltip ("Remove this input");
@@ -452,12 +552,15 @@ void StripView::refresh()
         if (b != nullptr)
         {
             route.dot = selector.dot;
-            route.text = b->error.isNotEmpty() ? String ("Can't open device")
+            route.text = b->error.isNotEmpty() ? String ("Can't open")
                        : busId == 0 ? String ("Main clock")
-                       : b->direct ? String ("In sync with Output 1")
-                                   : String ("Own clock, resampled");
-            route.setTooltip (b->direct || busId == 0 ? String()
+                       : b->direct ? String ("In sync")
+                                   : String ("Resampled");
+            route.setTooltip (b->error.isNotEmpty() ? b->error
+                              : busId == 0 ? String ("This output's device is the clock for the whole mixer.")
+                              : b->direct ? String ("Same device as Output 1: in sync with the main clock.")
                               : String ("This device runs on its own clock; audio is resampled to it (adds a few ms)."));
+            if (devVol != nullptr) devVol->refreshNow();
         }
     }
     else if (strip.sourceError.isNotEmpty()) selector.dot = Theme::red;
@@ -551,6 +654,12 @@ void StripView::resized()
         muteBtn.setBounds (b.removeFromLeft (bw));
         b.removeFromLeft (gap);
         soloBtn.setBounds (b);
+    }
+    else if (devVol != nullptr)
+    {   // outputs have no solo: mute on the left, the device's hardware volume beside it
+        muteBtn.setBounds (row.removeFromLeft (44));
+        row.removeFromLeft (10);
+        devVol->setBounds (row.withSizeKeepingCentre (row.getWidth(), 24));
     }
     else muteBtn.setBounds (row.withSizeKeepingCentre (44, 28));
     r.removeFromTop (10);
@@ -967,6 +1076,12 @@ void MainView::setViewMode (Engine::Mode m, bool seedPatch)
             engine.loadPatch (*xml, [safe] { if (safe) safe->refreshAll(); });
     }
     const bool changed = m != engine.getMode();
+    if (changed)
+    {   // levels gathered while a view was hidden are stale: start the incoming view's meters from silence
+        engine.resetPeaks();
+        for (auto* s : strips) { s->meter.reset(); s->peakBox.setText ("-inf"); }
+        patchView->resetMeters();
+    }
     engine.setMode (m);
     viewTabs.setSelected (m == Engine::Mode::Patch ? 1 : 0, changed && isShowing());
     refreshAll();

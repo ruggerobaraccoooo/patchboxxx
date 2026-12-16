@@ -167,6 +167,12 @@ private:
 struct AudioApp { juce::String name, bundleId; bool playing = false; };
 juce::Array<AudioApp> listAudioApps();     // ProcessTap.mm
 
+// hardware output volume of a device (the macOS volume slider), ProcessTap.mm
+struct DeviceVolume { bool available = false, canMute = false, muted = false; float level = 0.0f; };
+DeviceVolume getDeviceVolume (const juce::String& deviceName);
+bool setDeviceVolume (const juce::String& deviceName, float level);   // 0..1
+bool setDeviceMuted (const juce::String& deviceName, bool muted);
+
 // Owns all running captures and connects channel feeds to them.
 class InputHub
 {

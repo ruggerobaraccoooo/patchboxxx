@@ -1393,3 +1393,11 @@ void Engine::moveInsert (ChainRef ref, int from, int to)
     std::swap (list[(size_t) from], list[(size_t) to]);
     relink (list, true);
 }
+
+void Engine::resetPeaks()
+{
+    for (auto* n : graph.getNodes())
+        if (auto* b = dynamic_cast<NodeBase*> (n->getProcessor())) { b->peakL = 0.0f; b->peakR = 0.0f; }
+    for (auto& s : inputs) { s->peakL = 0.0f; s->peakR = 0.0f; }
+    for (auto& o : outputs) { o->strip.peakL = 0.0f; o->strip.peakR = 0.0f; }
+}

@@ -45,7 +45,17 @@ public:
             pan.setValue (panOf().load(), dontSendNotification);
             pan.onValueChange = [this, panOf] { panOf() = (float) pan.getValue(); repaint(); };
         }
-        const int h = type == "gain" ? 112 : type == "output" ? 136 : (type == "plugin" ? 76 : 88);
+        if (outNode != nullptr)
+        {
+            auto* eng = &view.engine; const int bid = outNode->bus.id;
+            devVol = std::make_unique<DeviceVolumeControl> ([eng, bid]
+            {
+                auto* b = eng->busById (bid);
+                return b != nullptr ? eng->busDevice (*b) : String();
+            });
+            addAndMakeVisible (*devVol);
+        }
+        const int h = type == "gain" ? 112 : type == "output" ? 160 : (type == "plugin" ? 76 : 88);
         setSize (210 + pinR * 2, h);
     }
 
@@ -65,6 +75,7 @@ public:
         compact = c;
         gain.setVisible (! c && (type == "gain" || type == "output"));
         pan.setVisible  (! c && (type == "gain" || type == "output"));
+        if (devVol != nullptr) devVol->setVisible (! c);
         repaint();
     }
 
@@ -229,6 +240,7 @@ public:
             auto b = box().toNearestInt().withTrimmedTop (type == "output" ? 80 : 60).reduced (12, 0);
             gain.setBounds (b.removeFromTop (20));
             pan.setBounds (b.removeFromTop (20).withTrimmedLeft (b.getWidth() / 4).withTrimmedRight (b.getWidth() / 4));
+            if (devVol != nullptr) devVol->setBounds (b.removeFromTop (24).withTrimmedTop (2));
         }
     }
 
@@ -393,6 +405,7 @@ public:
     Slider gain, pan;
     ComponentDragger dragger;
     std::unique_ptr<Label> titleEditor;
+    std::unique_ptr<DeviceVolumeControl> devVol;    // output boxes: hardware volume of the device
 };
 
 //==============================================================================
@@ -506,6 +519,8 @@ bool PatchView::keyPressed (const KeyPress& k)
     if (ch == '0')              { zoomBy (1.0f / zoom, mid); return true; }
     return false;
 }
+
+void PatchView::resetMeters() { for (auto* c : comps) { c->ml = c->mr = -100.0f; c->lastSig = 0; c->repaint(); } }
 
 void PatchView::tick() { for (auto* c : comps) c->tickMeter(); }
 

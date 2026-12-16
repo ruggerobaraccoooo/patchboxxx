@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Patchboxxx VERSION 0.3.0 LANGUAGES C CXX OBJC OBJCXX)
+project(Patchboxxx VERSION 0.4.0 LANGUAGES C CXX OBJC OBJCXX)
 
 set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "" FORCE)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "14.2" CACHE STRING "" FORCE)   # Core Audio process taps

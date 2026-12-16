@@ -13,6 +13,7 @@ A small native live mixer and patchbay for macOS. Pull audio from devices **or f
 - **Inputs from devices or apps**: each channel takes an audio interface input or a single app's audio, captured with Core Audio process taps (no virtual driver needed). Five inputs to start with; add more.
 - **Plug-in inserts**: AU and VST3 effects on every input and output strip, reorderable, with their own editors.
 - **Multiple outputs on any device**: route each input to one or more outputs (speakers, headphones, a Loopback/stream device...). Outputs on other devices are resampled and kept in sync with the main clock.
+- **Device volume**: each output has the device's own hardware volume and mute (the same as the macOS volume slider, Bluetooth included).
 - **Mixer and Patch views**: a classic channel-strip mixer (fader, pan, mute, solo, meters) and a node graph where you drag cables. Both edit the same routing; press Tab to switch. The patch view zooms with pinch, Cmd-scroll or Cmd +/−/0.
 - **Sessions**: autosaved, plus Save / Open of `.patchboxxx` files.
 

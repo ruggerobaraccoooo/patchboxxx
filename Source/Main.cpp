@@ -89,6 +89,19 @@ public:
             return;
         }
         if (cmd.contains ("--selftest")) { selfTest(); return; }   // quits when done
+        if (cmd.contains ("--voltest"))   // read-only: hardware volume of every output device
+        {
+            auto type = std::unique_ptr<juce::AudioIODeviceType> (juce::AudioIODeviceType::createAudioIODeviceType_CoreAudio());
+            type->scanForDevices();
+            for (auto& d : type->getDeviceNames (false))
+            {
+                const auto v = getDeviceVolume (d);
+                std::cout << d << ": " << (v.available ? juce::String (juce::roundToInt (v.level * 100)) + "%" : juce::String ("no volume control"))
+                          << (v.canMute ? (v.muted ? ", muted" : ", can mute") : "") << std::endl;
+            }
+            juce::MessageManager::callAsync ([] { quit(); });
+            return;
+        }
         if (cmd.contains ("--dbltest"))   // plug-in list double-click: mixer slot, then patch node
         {
             auto dir = juce::File (cmd.fromFirstOccurrenceOf ("--dbltest", false, false).trim().unquoted());

@@ -25,6 +25,25 @@ private:
 class StripView;
 class PatchView;
 
+// An output device's hardware volume (the macOS volume slider): speaker icon (click = mute), slider, %.
+// Follows changes made elsewhere (menu bar, keyboard) by polling.
+class DeviceVolumeControl : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
+{
+public:
+    explicit DeviceVolumeControl (std::function<juce::String()> deviceName);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void refreshNow();
+    juce::Slider slider { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
+private:
+    void timerCallback() override { refreshNow(); }
+    juce::Rectangle<float> iconArea() const { return getLocalBounds().toFloat().removeFromLeft (18.0f); }
+    std::function<juce::String()> device;
+    DeviceVolume state;
+    juce::String lastDevice;
+};
+
 // Mixer | Patch switch: icon + label per side, an orange highlight that slides between them
 class ViewTabs : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {

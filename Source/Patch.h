@@ -32,6 +32,7 @@ public:
     float testMoveFader (int inputIndex, float db);   // test hook: drag a fader box's gain slider
     void select (NodeComp*);
     void tick();
+    void resetMeters();
     void layoutNodes();
     void addPluginAtCentre (const juce::PluginDescription&);  // unwired plug-in node in view
 

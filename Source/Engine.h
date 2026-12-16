@@ -208,6 +208,7 @@ public:
     // inserts: the plug-in boxes of a channel's chain in the patch (the mixer shows these)
     struct ChainRef { bool output = false; int key = 0; };      // key = input index or bus id
     std::vector<NodeID> inserts (ChainRef);
+    void resetPeaks();                 // clear every meter accumulator (UI view switch)
     int ownInserts (ChainRef);
     juce::Point<float> freeSpot (juce::Point<float> want);         // inserts[0..own) belong to this channel only; the rest are shared
     bool unshareFaders();              // a fader fed by several inputs becomes a Gain box; each input gets its own
