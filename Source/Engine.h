@@ -95,9 +95,11 @@ public:
         if (b.getNumChannels() > 1) gr.applyGain (b.getWritePointer (1), b.getNumSamples());
         meter (b);
         if (bound != nullptr)
-        {
-            if (peakL.load() > bound->peakL.load()) bound->peakL = peakL.load();
-            if (peakR.load() > bound->peakR.load()) bound->peakR = peakR.load();
+        {   // this block's level (not the box's running max, which only the patch view resets)
+            const int n = b.getNumSamples();
+            const float l = b.getMagnitude (0, 0, n), r = b.getNumChannels() > 1 ? b.getMagnitude (1, 0, n) : l;
+            if (l > bound->peakL.load()) bound->peakL = l;
+            if (r > bound->peakR.load()) bound->peakR = r;
         }
     }
     std::atomic<float> gainDb { 0.0f }, pan { 0.0f };

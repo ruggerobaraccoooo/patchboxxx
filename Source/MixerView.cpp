@@ -77,11 +77,19 @@ public:
     static float toProp (float db) { return jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f); }
     void setLevels (float l, float r)
     {
-        auto upd = [] (float& disp, float& hold, int& holdT, float v)
+        // time-based ballistics: instant rise, ~26 dB/s fall, peak line held 1.5 s then falls 20 dB/s
+        const double now = Time::getMillisecondCounterHiRes();
+        const float dt = lastT > 0 ? (float) jlimit (0.0, 0.1, (now - lastT) / 1000.0) : 0.0f;
+        lastT = now;
+        auto upd = [dt] (float& disp, float& hold, float& holdT, float v)
         {
-            const float db = Decibels::gainToDecibels (v, -100.0f);
-            disp = db > disp ? db : jmax (-100.0f, disp - 1.6f);
-            if (db >= hold) { hold = db; holdT = 45; } else if (--holdT < 0) hold = jmax (-100.0f, hold - 1.0f);
+            float db = Decibels::gainToDecibels (v, -100.0f);
+            if (db < -70.0f) db = -100.0f;
+            disp = db > disp ? db : disp - 26.0f * dt;
+            if (disp < -70.0f) disp = -100.0f;
+            if (db >= hold) { hold = db; holdT = 1.5f; }
+            else if ((holdT -= dt) < 0) hold = jmax (disp, hold - 20.0f * dt);
+            if (hold < -70.0f) hold = -100.0f;
         };
         upd (dl, hl, tl, l); upd (dr, hr, tr, r);
         // redraw only when the picture changes (silence = no repaints)
@@ -138,7 +146,8 @@ public:
         bar (inner.getX() + bw + 2.0f, dr, hr);
     }
     float dl = -100, dr = -100, hl = -100, hr = -100;
-    int tl = 0, tr = 0;
+    float tl = 0, tr = 0;
+    double lastT = 0;
 };
 
 //==============================================================================
@@ -896,7 +905,7 @@ MainView::MainView (Engine& e) : engine (e)
     setSize (1180, 900);
     setViewMode (engine.getMode(), false);
     setWantsKeyboardFocus (true);
-    startTimerHz (30);
+    startTimerHz (60);
 }
 
 MainView::~MainView()
@@ -942,6 +951,7 @@ void MainView::refreshAll()
 
 bool MainView::keyPressed (const KeyPress& k)
 {
+    if (engine.getMode() == Engine::Mode::Patch && patchView->keyPressed (k)) return true;   // Cmd +/-/0 zoom
     if (k.getKeyCode() != KeyPress::tabKey || k.getModifiers().isCommandDown() || k.getModifiers().isAltDown()) return false;
     if (dynamic_cast<TextEditor*> (getCurrentlyFocusedComponent()) != nullptr) return false;   // renaming a channel
     setViewMode (engine.getMode() == Engine::Mode::Patch ? Engine::Mode::Mixer : Engine::Mode::Patch);

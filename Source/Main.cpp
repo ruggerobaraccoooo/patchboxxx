@@ -163,6 +163,17 @@ public:
                     v->setViewMode (Engine::Mode::Patch, false);
                     E.output (0).strip.gainDb = -4.5f; E.output (0).strip.pan = 0.2f;
                     snap ("dbl-patch.png");
+                    auto* pv = v->patchForTest();
+                    const auto mid = pv->getLocalBounds().getCentre().toFloat();
+                    pv->zoomBy (0.1f, mid);
+                    std::cout << "zoom out clamps at " << pv->zoom << " (expect 0.3)";
+                    snap ("zoom-out.png");
+                    pv->zoomBy (100.0f, mid);
+                    std::cout << ", zoom in clamps at " << pv->zoom << " (expect 2)";
+                    snap ("zoom-in.png");
+                    pv->zoomBy (1.0f / pv->zoom * 0.7f, mid);
+                    std::cout << ", 70%: " << pv->zoom << "  (expect 0.7)" << std::endl;
+                    snap ("zoom-70.png");
                     delete v;
                     juce::MessageManager::callAsync ([] { quit(); });
                 });
@@ -283,6 +294,8 @@ private:
         log ("mixer fader -6 dB: ch3 " + rms (2) + "  (expect ~0.35)");
         E.input (0).mute = true; run (40);
         log ("mute: ch3 " + rms (2) + "  (expect 0)");
+        E.input (0).peakL.exchange (0.0f); run (2);
+        log ("channel meter while muted: " + juce::String (E.input (0).peakL.exchange (0.0f), 3) + "  (expect 0, no stale peak)");
         E.input (0).mute = false; E.input (0).gainDb = 0.0f;
 
         // a plug-in for the insert tests

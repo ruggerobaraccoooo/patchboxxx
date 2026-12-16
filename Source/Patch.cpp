@@ -53,8 +53,20 @@ public:
     Rectangle<float> box() const { return getLocalBounds().toFloat().reduced ((float) pinR, 0); }
     Point<float> inPin() const  { return { (float) pinR, 46.0f }; }
     Point<float> outPin() const { return { (float) getWidth() - pinR, 46.0f }; }
-    Point<float> inPinCanvas() const  { return getPosition().toFloat() + inPin(); }
-    Point<float> outPinCanvas() const { return getPosition().toFloat() + outPin(); }
+    // pin positions in the patch view's coordinates (boxes are laid out in canvas units, then zoomed + panned)
+    Point<float> inPinCanvas() const  { return (getPosition().toFloat() + inPin()).transformedBy (getTransform()); }
+    Point<float> outPinCanvas() const { return (getPosition().toFloat() + outPin()).transformedBy (getTransform()); }
+
+    // far zoomed out: just the box, title and pins (no sliders, selectors or switches)
+    bool compact = false;
+    void setCompact (bool c)
+    {
+        if (c == compact) return;
+        compact = c;
+        gain.setVisible (! c && (type == "gain" || type == "output"));
+        pan.setVisible  (! c && (type == "gain" || type == "output"));
+        repaint();
+    }
 
     String title() const
     {
@@ -119,7 +131,7 @@ public:
         { o->peakL = 0; o->peakR = 0; l = o->bus.strip.peakL.exchange (0.0f); r = o->bus.strip.peakR.exchange (0.0f); }
         else if (auto* b = dynamic_cast<NodeBase*> (n->getProcessor())) { l = b->peakL.exchange (0.0f); r = b->peakR.exchange (0.0f); }
         if (l < 0) return;
-        auto upd = [] (float& d, float v) { const float db = Decibels::gainToDecibels (v, -100.0f); d = db > d ? db : jmax (-100.0f, d - 1.6f); };
+        auto upd = [] (float& d, float v) { const float db = Decibels::gainToDecibels (v, -100.0f); d = db > d ? db : jmax (-100.0f, d - 0.45f); };
         upd (ml, l); upd (mr, r);
         auto q = [] (float db) { return db <= -60.0f ? -1 : roundToInt (db * 2.0f); };
         const int sig = q (ml) * 131 + q (mr);
@@ -154,13 +166,13 @@ public:
         g.fillRoundedRectangle (head.getX() + 10, head.getCentreY() - 4, 8, 8, 2.0f);
         g.setColour (bypassed ? Theme::faint : Theme::text);
         g.setFont (Theme::font (13.0f, true));
-        g.drawText (title(), head.withTrimmedLeft (26).withTrimmedRight (type == "plugin" ? 40 : 10), Justification::centredLeft, true);
-        if (type == "plugin") Theme::drawToggle (g, toggleRect(), ! bypassed);
+        g.drawText (title(), head.withTrimmedLeft (26).withTrimmedRight (type == "plugin" && ! compact ? 40 : 10), Justification::centredLeft, true);
+        if (type == "plugin" && ! compact) Theme::drawToggle (g, toggleRect(), ! bypassed);
 
         // body
         auto body = b.withTrimmedTop (34).reduced (12, 0);
         auto line = body.removeFromTop (22);
-        const bool clickable = type == "source" || type == "output";
+        const bool clickable = (type == "source" || type == "output") && ! compact;
         g.setColour (clickable ? Theme::well : Colours::transparentBlack);
         if (clickable)
         {
@@ -233,7 +245,7 @@ public:
         toFront (false);
         view.select (this);
         if (e.mods.isPopupMenu()) { menu(); return; }
-        if (type == "plugin" && toggleRect().expanded (4).contains (e.position))
+        if (type == "plugin" && ! compact && toggleRect().expanded (4).contains (e.position))
         {
             if (auto* n = node()) n->setBypassed (! n->isBypassed());
             toggling = true; repaint(); return;
@@ -259,14 +271,14 @@ public:
         {
             if (auto* n = node())
             {
-                n->properties.set ("x", (float) getX() - view.offset.x);
-                n->properties.set ("y", (float) getY() - view.offset.y);
+                n->properties.set ("x", (float) getX());
+                n->properties.set ("y", (float) getY());
             }
             return;
         }
         // click on the selector line
         auto line = box().withTrimmedTop (34).reduced (12, 0).removeFromTop (22);
-        if (line.contains (e.position))
+        if (! compact && line.contains (e.position))
         {
             SafePointer<PatchView> v (&view);
             auto after = [v] { if (v) v->main.refreshAll(); };
@@ -388,7 +400,15 @@ PatchView::PatchView (MainView& m) : main (m), engine (m.engine)
 {
     engine.graph.addChangeListener (this);
     addAndMakeVisible (addBtn);
-    addBtn.onClick = [this] { addMenu ({ 260.0f - offset.x, 120.0f - offset.y }); };
+    addBtn.onClick = [this] { addMenu (toCanvas ({ 260.0f, 120.0f })); };
+    for (auto* b : { &zoomOutBtn, &zoomInBtn, &zoomLabel }) addAndMakeVisible (b);
+    zoomInBtn.setTooltip ("Zoom in (Cmd +)");
+    zoomOutBtn.setTooltip ("Zoom out (Cmd -)");
+    zoomLabel.setTooltip ("Reset zoom to 100% (Cmd 0)");
+    zoomInBtn.onClick  = [this] { zoomBy (1.25f, getLocalBounds().getCentre().toFloat()); };
+    zoomOutBtn.onClick = [this] { zoomBy (0.8f,  getLocalBounds().getCentre().toFloat()); };
+    zoomLabel.onClick  = [this] { zoomBy (1.0f / zoom, getLocalBounds().getCentre().toFloat()); };
+    updateZoomLabel();
 }
 
 PatchView::~PatchView() { engine.graph.removeChangeListener (this); }
@@ -408,7 +428,7 @@ void PatchView::rebuild()
     for (auto* n : engine.graph.getNodes())
         if (compFor (n->nodeID) == nullptr)
             addAndMakeVisible (comps.add (new NodeComp (*this, n->nodeID)));
-    addBtn.toFront (false);
+    for (auto* b : std::initializer_list<Component*> { &addBtn, &zoomOutBtn, &zoomLabel, &zoomInBtn }) b->toFront (false);
     layoutNodes();
 }
 
@@ -419,7 +439,9 @@ void PatchView::layoutNodes()
         {
             const float x = (float) (double) n->properties.getWithDefault ("x", 0);
             const float y = (float) (double) n->properties.getWithDefault ("y", 0);
-            c->setTopLeftPosition (roundToInt (x + offset.x), roundToInt (y + offset.y));
+            c->setTopLeftPosition (roundToInt (x), roundToInt (y));
+            c->setTransform (viewTransform());
+            c->setCompact (zoom < compactBelow);
         }
     repaint();
 }
@@ -430,14 +452,66 @@ void PatchView::resized()
     auto top = r.removeFromTop (30);
     addBtn.setBounds (top.removeFromLeft (110));
     top.removeFromLeft (8);
+    auto bottom = getLocalBounds().reduced (14).removeFromBottom (30).removeFromRight (150);
+    zoomInBtn.setBounds (bottom.removeFromRight (34));
+    zoomLabel.setBounds (bottom.removeFromRight (64));
+    zoomOutBtn.setBounds (bottom.removeFromRight (34));
     layoutNodes();
+}
+
+AffineTransform PatchView::viewTransform() const { return AffineTransform::scale (zoom).translated (offset); }
+Point<float> PatchView::toCanvas (Point<float> p) const { return (p - offset) / zoom; }
+
+void PatchView::zoomBy (float factor, Point<float> anchor)
+{
+    const float z = jlimit (minZoom, maxZoom, zoom * factor);
+    if (std::abs (z - zoom) < 1.0e-4f) return;
+    const auto c = toCanvas (anchor);           // keep the point under the pointer where it is
+    zoom = z;
+    offset = anchor - c * zoom;
+    updateZoomLabel();
+    layoutNodes();
+}
+
+void PatchView::updateZoomLabel()
+{
+    zoomLabel.setButtonText (String (roundToInt (zoom * 100.0f)) + "%");
+    zoomInBtn.setEnabled (zoom < maxZoom - 1.0e-3f);
+    zoomOutBtn.setEnabled (zoom > minZoom + 1.0e-3f);
+}
+
+void PatchView::mouseMagnify (const MouseEvent& e, float scaleFactor)
+{
+    zoomBy (scaleFactor, e.getEventRelativeTo (this).position);
+}
+
+void PatchView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
+{
+    if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+    {
+        zoomBy (std::pow (2.0f, w.deltaY * 2.0f), e.getEventRelativeTo (this).position);
+        return;
+    }
+    offset += Point<float> (w.deltaX, w.deltaY) * 300.0f * (w.isReversed ? -1.0f : 1.0f);   // two-finger scroll pans
+    layoutNodes();
+}
+
+bool PatchView::keyPressed (const KeyPress& k)
+{
+    if (! k.getModifiers().isCommandDown()) return false;
+    const auto ch = k.getTextCharacter();
+    const auto mid = getLocalBounds().getCentre().toFloat();
+    if (ch == '=' || ch == '+') { zoomBy (1.25f, mid); return true; }
+    if (ch == '-')              { zoomBy (0.8f, mid);  return true; }
+    if (ch == '0')              { zoomBy (1.0f / zoom, mid); return true; }
+    return false;
 }
 
 void PatchView::tick() { for (auto* c : comps) c->tickMeter(); }
 
 Path PatchView::cablePath (Point<float> a, Point<float> b)
 {
-    const float dx = jmax (50.0f, std::abs (b.x - a.x) * 0.5f);
+    const float dx = jmax (30.0f, std::abs (b.x - a.x) * 0.5f);
     Path p;
     p.startNewSubPath (a);
     p.cubicTo (a.translated (dx, 0), b.translated (-dx, 0), b);
@@ -474,14 +548,15 @@ void PatchView::paint (Graphics& g)
     }
     g.setTiledImageFill (gridTile, 0, 0, 1.0f);
     g.saveState();
-    g.addTransform (AffineTransform::scale (0.5f).translated (std::fmod (offset.x, 24.0f), std::fmod (offset.y, 24.0f)));
+    const float step = 24.0f * zoom;
+    g.addTransform (AffineTransform::scale (0.5f * zoom).translated (std::fmod (offset.x, step), std::fmod (offset.y, step)));
     g.setTiledImageFill (gridTile, 0, 0, 1.0f);
-    g.fillRect (Rectangle<int> (-48, -48, getWidth() * 2 + 96, getHeight() * 2 + 96));
+    g.fillRect (Rectangle<float> (-96.0f, -96.0f, getWidth() * 2.0f / zoom + 192.0f, getHeight() * 2.0f / zoom + 192.0f));
     g.restoreState();
 
     g.setColour (Theme::faint); g.setFont (Theme::font (12.0f));
-    g.drawText ("Drag from an output pin to an input pin. Right-click the background to add inputs, outputs and plug-ins. Double-click a name to rename it.  Double-click a plug-in to open it.  Right-click a cable or node to remove it.  Drag the background to pan.",
-                getLocalBounds().removeFromBottom (30).reduced (16, 0), Justification::centredLeft);
+    g.drawText ("Drag from an output pin to an input pin. Right-click the background to add inputs, outputs and plug-ins. Double-click a name to rename it.  Double-click a plug-in to open it.  Right-click a cable or node to remove it.  Drag or scroll to pan, pinch or Cmd-scroll to zoom.",
+                getLocalBounds().removeFromBottom (44).withTrimmedRight (180).reduced (16, 0), Justification::centredLeft, 2);
 
     computeCables();
     for (int i = 0; i < (int) cables.size(); ++i)
@@ -489,9 +564,9 @@ void PatchView::paint (Graphics& g)
         const bool h = i == hover;
         const auto col = h ? Theme::cream : Theme::accent;
         g.setColour (col.withAlpha (0.18f));
-        g.strokePath (cables[(size_t) i].path, PathStrokeType (7.0f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.strokePath (cables[(size_t) i].path, PathStrokeType (jmax (3.0f, 7.0f * zoom), PathStrokeType::curved, PathStrokeType::rounded));
         g.setColour (col);
-        g.strokePath (cables[(size_t) i].path, PathStrokeType (2.4f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.strokePath (cables[(size_t) i].path, PathStrokeType (jmax (1.2f, 2.4f * zoom), PathStrokeType::curved, PathStrokeType::rounded));
     }
     if (linking && linkFrom != nullptr)
     {
@@ -530,7 +605,7 @@ void PatchView::mouseDown (const MouseEvent& e)
             m.addItem ("Remove connection", [this, cab] { engine.disconnectNodes (cab.src, cab.dst); });
             m.showMenuAsync (PopupMenu::Options().withTargetScreenArea ({ e.getScreenX(), e.getScreenY(), 1, 1 }));
         }
-        else addMenu (e.position - offset);
+        else addMenu (toCanvas (e.position));
         return;
     }
     panning = true;
@@ -550,7 +625,7 @@ void PatchView::mouseDoubleClick (const MouseEvent& e)
 {
     const int c = cableAt (e.position);
     if (c >= 0) engine.disconnectNodes (cables[(size_t) c].src, cables[(size_t) c].dst);
-    else addMenu (e.position - offset);
+    else addMenu (toCanvas (e.position));
 }
 
 void PatchView::beginLink (NodeComp* c, bool fromOutput)
@@ -574,7 +649,7 @@ void PatchView::endLink (Point<float> p)
         if (! ok) continue;
         const auto pin = linkFromOut ? c->inPinCanvas() : c->outPinCanvas();
         float d = pin.getDistanceFrom (p);
-        if (c->getBounds().toFloat().contains (p)) d = jmin (d, 20.0f);    // dropping on the box works too
+        if (c->getBoundsInParent().toFloat().contains (p)) d = jmin (d, 20.0f);    // dropping on the box works too
         if (d < best) { best = d; target = c; }
     }
     if (target != nullptr && linkFrom != nullptr)
@@ -652,16 +727,18 @@ void PatchView::addPluginAtCentre (const PluginDescription& d)
     // first free spot in the visible area (scan from the centre outwards), else right of everything
     Rectangle<int> sz (0, 0, 190, 90);
     for (auto* c : comps) { sz.setSize (jmax (sz.getWidth(), c->getWidth()), jmax (sz.getHeight(), c->getHeight())); break; }
-    auto isFree = [this] (Rectangle<int> r)
+    const auto tl = toCanvas ({ 10.0f, 60.0f }).roundToInt(), br = toCanvas ({ getWidth() - 10.0f, getHeight() - 50.0f }).roundToInt();
+    const Rectangle<int> visible (tl, br);
+    auto isFree = [this, visible] (Rectangle<int> r)
     {
         for (auto* c : comps) if (c->getBounds().expanded (16).intersects (r)) return false;
-        return r.getY() > 50 && getLocalBounds().reduced (10).contains (r);
+        return visible.contains (r);
     };
     Point<int> best { -1, -1 };
-    const Point<int> centre (getWidth() / 2 - sz.getWidth() / 2, getHeight() / 2 - sz.getHeight() / 2);
+    const Point<int> centre = visible.getCentre() - Point<int> (sz.getWidth() / 2, sz.getHeight() / 2);
     double bestD = 1e18;
-    for (int y = 60; y + sz.getHeight() < getHeight(); y += 20)
-        for (int x = 10; x + sz.getWidth() < getWidth(); x += 20)
+    for (int y = visible.getY(); y + sz.getHeight() < visible.getBottom(); y += 20)
+        for (int x = visible.getX(); x + sz.getWidth() < visible.getRight(); x += 20)
             if (isFree (sz.withPosition (x, y)))
             {
                 const double d = Point<int> (x, y).getDistanceSquaredFrom (centre);
@@ -673,7 +750,7 @@ void PatchView::addPluginAtCentre (const PluginDescription& d)
         for (auto* c : comps) { right = jmax (right, c->getRight()); top = jmin (top, c->getY()); }
         best = { right + 40, comps.isEmpty() ? 120 : top };
     }
-    const Point<float> pos ((float) best.x - offset.x, (float) best.y - offset.y);
+    const Point<float> pos ((float) best.x, (float) best.y);
     SafePointer<PatchView> safe (this);
     engine.addPluginNode (d, pos, {}, false, [safe] (NodeID id, String err)
     {

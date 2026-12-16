@@ -138,6 +138,7 @@ public:
     void openAudioSettings();
     void demoLevels();                    // snapshot only
     void selectInputForTest (int i);
+    PatchView* patchForTest() { return patchView.get(); }
     void setViewMode (Engine::Mode, bool seedPatch = true);
     bool keyPressed (const juce::KeyPress&) override;
 
